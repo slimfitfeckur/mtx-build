@@ -1,0 +1,49 @@
+name: Build MKVToolNix
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare the computer
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          sudo apt-get update
+          sudo apt-get install -y python-is-python3
+          sed -i 's/libgdk-pixbuf2.0-dev/libgdk-pixbuf-2.0-dev/' build.sh
+
+      - name: Restore saved libraries
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/mxe
+          key: mxe-${{ github.run_id }}
+          restore-keys: mxe-
+
+      - name: Build
+        timeout-minutes: 300
+        run: bash build.sh
+
+      - name: Remove temporary files
+        if: always()
+        run: rm -rf ~/mxe/tmp-* ~/mxe/log
+
+      - name: Save libraries for next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/mxe
+          key: mxe-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: mkvtoolnix-autosync
+          path: |
+            mkvtoolnix-gui.exe
+            autosync.py
+          if-no-files-found: error
