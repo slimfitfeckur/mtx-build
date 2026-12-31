@@ -14,7 +14,7 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           sudo apt-get update
-          sudo apt-get install -y python-is-python3 libgl-dev libgl1-mesa-dev libegl1-mesa-dev libopengl-dev llvm-dev libclang-dev clang
+          sudo apt-get install -y python-is-python3 libgl-dev libgl1-mesa-dev libegl1-mesa-dev libopengl-dev llvm-18-dev libclang-18-dev libclang-cpp18-dev clang-18
           sed -i 's/libgdk-pixbuf2.0-dev/libgdk-pixbuf-2.0-dev/' build.sh
           # keep restored libraries: stop the setup script resetting the saved mxe files
           sed -i '/patch.py/a sed -i "s@git reset --hard origin/master@true@" mkvtoolnix-104.0/packaging/windows/setup_cross_compilation_env.sh' build.sh
@@ -26,6 +26,16 @@ jobs:
           key: mxe-${{ github.run_id }}
           restore-keys: mxe-
 
+      - name: Tell Qt where libclang is
+        run: |
+          f="$HOME/mxe/src/qt/qt6/qt6-qttools.mk"
+          if [ ! -f "$f" ]; then echo "::warning::No saved mxe yet, run again after this one"; exit 0; fi
+          d=/usr/lib/llvm-18/lib/cmake
+          test -f $d/llvm/LLVMConfig.cmake
+          test -f $d/clang/ClangConfig.cmake
+          grep -q 'DClang_DIR' "$f" || sed -i "s|qdoc}=ON|qdoc}=ON -DLLVM_DIR=$d/llvm -DClang_DIR=$d/clang|" "$f"
+          grep -n 'DClang_DIR' "$f"
+
       - name: Build
         timeout-minutes: 300
         run: env -i HOME="$HOME" LANG=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin LOGFILE="$HOME/build.log" bash build.sh
@@ -35,7 +45,13 @@ jobs:
         run: |
           echo "=== build.log"
           tail -n 40 "$HOME/build.log" || true
-          for f in $(ls -t "$HOME"/mxe/log/* 2>/dev/null | head -3); do echo "=== $f"; tail -n 30 "$f"; done
+          f="$HOME/mxe/log/qt6-qttools_x86_64-pc-linux-gnu"
+          if [ -f "$f" ]; then
+            echo "=== why libclang was rejected"
+            grep -n -i -B2 -A6 -E 'WrapLibClang|LLVM|Could NOT find.*Clang' "$f" | head -n 80 || true
+          fi
+          find -L "$HOME/mxe/log" -maxdepth 1 -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -3 | cut -d' ' -f2- |
+            while read -r f; do echo "=== $f"; tail -n 30 "$f"; done
 
       - name: Remove temporary files
         if: always()
