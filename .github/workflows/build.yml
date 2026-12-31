@@ -28,7 +28,14 @@ jobs:
 
       - name: Build
         timeout-minutes: 300
-        run: bash build.sh
+        run: env -i HOME="$HOME" LANG=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin LOGFILE="$HOME/build.log" bash build.sh
+
+      - name: Show the error
+        if: failure()
+        run: |
+          echo "=== build.log"
+          tail -n 40 "$HOME/build.log" || true
+          for f in $(ls -t "$HOME"/mxe/log/* 2>/dev/null | head -3); do echo "=== $f"; tail -n 30 "$f"; done
 
       - name: Remove temporary files
         if: always()
