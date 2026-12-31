@@ -14,7 +14,7 @@ jobs:
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           sudo apt-get update
-          sudo apt-get install -y python-is-python3 libgl-dev libgl1-mesa-dev libegl1-mesa-dev libopengl-dev
+          sudo apt-get install -y python-is-python3 libgl-dev libgl1-mesa-dev libegl1-mesa-dev libopengl-dev llvm-dev libclang-dev clang
           sed -i 's/libgdk-pixbuf2.0-dev/libgdk-pixbuf-2.0-dev/' build.sh
           # keep restored libraries: stop the setup script resetting the saved mxe files
           sed -i '/patch.py/a sed -i "s@git reset --hard origin/master@true@" mkvtoolnix-104.0/packaging/windows/setup_cross_compilation_env.sh' build.sh
