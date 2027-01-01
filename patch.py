@@ -1,4 +1,4 @@
-"""Adds 'Find delay and speed' to the track right-click menu. Usage: patch.py <mkvtoolnix source folder>"""
+"""Adds two 'Find delay and speed' entries (fit audio, or fit video) to the track right-click menu. Usage: patch.py <mkvtoolnix source folder>"""
 import pathlib, sys
 f = pathlib.Path(sys.argv[1], "src/mkvtoolnix-gui/merge/input.cpp")
 s = f.read_text(encoding="utf-8")
@@ -9,12 +9,18 @@ new = r'''  auto selected = selectedTracks();
   for (auto const &track : p.config.m_tracks)
     if (track->m_type == TrackType::Video) { video = track; break; }
 
-  auto action = p.tracksMenu->addAction(u"Find delay and speed (FFmpeg)"_s);
-  action->setEnabled(audio && video && (audio->m_file != video->m_file));
-  auto chosen = p.tracksMenu->exec(p.ui->tracks->viewport()->mapToGlobal(pos));
-  auto run    = chosen == action;
-  p.tracksMenu->removeAction(action);
-  delete action;
+  auto fitAudioAction = p.tracksMenu->addAction(u"Find delay and speed: fit audio to video"_s);
+  auto fitVideoAction = p.tracksMenu->addAction(u"Find delay and speed: fit video to audio"_s);
+  auto usable         = audio && video && (audio->m_file != video->m_file);
+  fitAudioAction->setEnabled(usable);
+  fitVideoAction->setEnabled(usable);
+  auto chosen   = p.tracksMenu->exec(p.ui->tracks->viewport()->mapToGlobal(pos));
+  auto fitVideo = chosen == fitVideoAction;
+  auto run      = fitVideo || (chosen == fitAudioAction);
+  p.tracksMenu->removeAction(fitAudioAction);
+  p.tracksMenu->removeAction(fitVideoAction);
+  delete fitAudioAction;
+  delete fitVideoAction;
   if (!run)
     return;
 
@@ -31,7 +37,7 @@ new = r'''  auto selected = selectedTracks();
   };
 
   auto process = new QProcess{this};
-  auto done    = [this, process, audio](bool ok) {
+  auto done    = [this, process, audio, video, fitVideo](bool ok) {
     auto &d     = *p_func();
     auto output = QString::fromUtf8(process->readAllStandardOutput()).trimmed().split(u' ');
     auto error  = QString::fromUtf8(process->readAllStandardError()).right(800);
@@ -44,29 +50,68 @@ new = r'''  auto selected = selectedTracks();
 
     auto stretch   = output[1] == u"-"_s ? QString{} : output[1];
 
-    // Subtitles from the same file as the audio share its timing.
-    QList<Track *> targets{audio};
-    for (auto const &track : d.config.m_tracks)
-      if ((track->m_file == audio->m_file) && track->isSubtitles())
-        targets << track;
 
-    auto question  = u"Delay: %1 ms<br>Stretch by: %2<br>Confidence: %3 (below 8 is doubtful)<br><br>Apply to the audio track and %4 subtitle track(s) from the same file?"_s
-                       .arg(output[0]).arg(stretch.isEmpty() ? u"none"_s : stretch).arg(output[2]).arg(targets.size() - 1);
-    auto answer    = Util::MessageBox::question(this)->title(u"Auto sync"_s).text(question).exec();
+    if (!d.config.m_tracks.contains(video)) {
+      Util::MessageBox::warning(this)->title(u"Auto sync"_s).text(u"The video track was removed."_s).exec();
+      return;
+    }
+
+    // Fitting the video: the new audio keeps its speed, the video file's tracks are retimed by the inverse.
+    auto newDelay     = output[0];
+    auto newStretch   = stretch;
+    auto videoStretch = QString{};
+
+    if (fitVideo) {
+      auto factor = 1.0;
+      auto parts  = stretch.split(u'/');
+      if (parts.size() == 2) {
+        factor       = parts[1].toDouble() / parts[0].toDouble();
+        videoStretch = parts[1] + u"/"_s + parts[0];
+      }
+      newDelay   = QString::number(qRound(output[0].toDouble() * factor));
+      newStretch = QString{};
+    }
+
+    // The new audio, plus subtitles and chapters from any file other than the video's.
+    QList<Track *> newTracks, videoTracks;
+    for (auto const &track : d.config.m_tracks) {
+      auto timed = track->isSubtitles() || (track->m_type == TrackType::Chapters);
+      if (track == audio)
+        newTracks << track;
+      else if (track->m_file == video->m_file) {
+        if (fitVideo && (timed || track->isAudio() || (track->m_type == TrackType::Video)))
+          videoTracks << track;
+      } else if (timed)
+        newTracks << track;
+    }
+
+    auto question = u"Delay: %1 ms<br>Stretch by: %2<br>Confidence: %3 (below 8 is doubtful)<br><br>"_s
+                      .arg(newDelay).arg(newStretch.isEmpty() ? u"none"_s : newStretch).arg(output[2]);
+    if (fitVideo)
+      question += u"Video file stretched by: %1 (%2 track(s) and chapter entries)<br>"_s
+                    .arg(videoStretch.isEmpty() ? u"none"_s : videoStretch).arg(videoTracks.size());
+    question += u"Apply the delay to %1 item(s): the new audio, and subtitles and chapters not from the video file?"_s.arg(newTracks.size());
+
+    auto answer = Util::MessageBox::question(this)->title(u"Auto sync"_s).text(question).exec();
     if ((answer != QMessageBox::Yes) || !d.config.m_tracks.contains(audio))
       return;
 
     // The question box runs an event loop, so tracks may have been removed meanwhile.
-    for (auto const &track : targets)
+    for (auto const &track : newTracks)
       if (d.config.m_tracks.contains(track)) {
-        track->m_delay     = output[0];
-        track->m_stretchBy = stretch;
+        track->m_delay     = newDelay;
+        track->m_stretchBy = newStretch;
+      }
+    for (auto const &track : videoTracks)
+      if (d.config.m_tracks.contains(track)) {
+        track->m_delay     = QString{};
+        track->m_stretchBy = videoStretch;
       }
 
     auto now = selectedTracks();
-    if ((now.size() == 1) && targets.contains(now[0]) && d.config.m_tracks.contains(now[0])) {
-      d.ui->delay->setText(output[0]);
-      d.ui->stretchBy->setText(stretch);
+    if ((now.size() == 1) && (newTracks.contains(now[0]) || videoTracks.contains(now[0])) && d.config.m_tracks.contains(now[0])) {
+      d.ui->delay->setText(now[0]->m_delay);
+      d.ui->stretchBy->setText(now[0]->m_stretchBy);
     }
   };
 
