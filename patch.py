@@ -43,18 +43,30 @@ new = r'''  auto selected = selectedTracks();
     }
 
     auto stretch   = output[1] == u"-"_s ? QString{} : output[1];
-    auto question  = u"Delay: %1 ms<br>Stretch by: %2<br>Confidence: %3 (below 8 is doubtful)<br><br>Apply to the track?"_s
-                       .arg(output[0]).arg(stretch.isEmpty() ? u"none"_s : stretch).arg(output[2]);
+
+    // Subtitles from the same file as the audio share its timing.
+    QList<Track *> targets{audio};
+    for (auto const &track : d.config.m_tracks)
+      if ((track->m_file == audio->m_file) && track->isSubtitles())
+        targets << track;
+
+    auto question  = u"Delay: %1 ms<br>Stretch by: %2<br>Confidence: %3 (below 8 is doubtful)<br><br>Apply to the audio track and %4 subtitle track(s) from the same file?"_s
+                       .arg(output[0]).arg(stretch.isEmpty() ? u"none"_s : stretch).arg(output[2]).arg(targets.size() - 1);
     auto answer    = Util::MessageBox::question(this)->title(u"Auto sync"_s).text(question).exec();
     if ((answer != QMessageBox::Yes) || !d.config.m_tracks.contains(audio))
       return;
 
-    audio->m_delay     = output[0];
-    audio->m_stretchBy = stretch;
+    // The question box runs an event loop, so tracks may have been removed meanwhile.
+    for (auto const &track : targets)
+      if (d.config.m_tracks.contains(track)) {
+        track->m_delay     = output[0];
+        track->m_stretchBy = stretch;
+      }
+
     auto now = selectedTracks();
-    if ((now.size() == 1) && (now[0] == audio)) {
-      d.ui->delay->setText(audio->m_delay);
-      d.ui->stretchBy->setText(audio->m_stretchBy);
+    if ((now.size() == 1) && targets.contains(now[0]) && d.config.m_tracks.contains(now[0])) {
+      d.ui->delay->setText(output[0]);
+      d.ui->stretchBy->setText(stretch);
     }
   };
 
