@@ -1,13 +1,15 @@
 """Print: delay_ms stretch confidence.  Usage: autosync.py video video_audio_index audio audio_index"""
 import subprocess, sys, threading
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
-RATE, HOP, SECONDS = 8000, 80, 1500
+RATE, HOP = 8000, 80
+QUICK, FULL = 600, 1500  # seconds compared: first try, and retry when doubtful
 RATIOS = ["", "25025/24000", "24000/25025", "1001/1000", "1000/1001", "25/24", "24/25"]
 
 
-def envelope(path, index):
-    p = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", f"0:a:{index}", "-t", str(SECONDS),
+def envelope(path, index, seconds):
+    p = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-vn", "-sn", "-dn", "-i", path, "-map", f"0:a:{index}", "-t", str(seconds),
                         "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"], capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if p.returncode:
@@ -20,15 +22,13 @@ def envelope(path, index):
     return (e - e.mean()) / (e.std() + 1e-9)
 
 
-status = "Reading the video's audio"
+status = "Reading both audio tracks"
 
 
-def find():
+def compare(ref, other):
+    """Return (delay_ms, ratio, confidence) for the best matching speed."""
     global status
-    ref = envelope(sys.argv[1], sys.argv[2])
-    status = "Reading the new audio"
-    other = envelope(sys.argv[3], sys.argv[4])
-    best = None
+    best, spectra = None, {}
     for step, ratio in enumerate(RATIOS):
         status = f"Comparing speed {step + 1} of {len(RATIOS)}"
         a, b = map(int, (ratio or "1/1").split("/"))
@@ -36,13 +36,29 @@ def find():
         y = np.interp(np.arange(n) * b / a, np.arange(len(other)), other)
         y = (y - y.mean()) / (y.std() + 1e-9)
         size = 1 << (len(ref) + n).bit_length()
-        c = np.fft.irfft(np.fft.rfft(ref, size) * np.conj(np.fft.rfft(y, size)), size)
+        if size not in spectra:
+            spectra[size] = np.fft.rfft(ref, size)
+        c = np.fft.irfft(spectra[size] * np.conj(np.fft.rfft(y, size)), size)
         i = int(c.argmax())
         score = c[i] / min(len(ref), n)
         if best is None or score > best[0]:
             lag = i if i < len(ref) else i - size
             best = (score, lag * 1000 * HOP // RATE, ratio, c[i] / (c.std() + 1e-9))
-    return f'{best[1]} {best[2] or "-"} {round(float(best[3]), 1)}'
+    return best[1], best[2], round(float(best[3]), 1)
+
+
+def find():
+    global status
+    for seconds in (QUICK, FULL):
+        with ThreadPoolExecutor(2) as pool:  # read both files at the same time
+            jobs = [pool.submit(envelope, sys.argv[k], sys.argv[k + 1], seconds) for k in (1, 3)]
+            ref, other = [job.result() for job in jobs]
+        delay, ratio, confidence = compare(ref, other)
+        longer_exists = max(len(ref), len(other)) >= (seconds - 1) * RATE // HOP
+        if confidence >= 8 or not longer_exists:
+            break
+        status = "Doubtful match, reading more audio"
+    return f'{delay} {ratio or "-"} {confidence}'
 
 
 def run_with_window():
