@@ -20,9 +20,9 @@ jobs:
           sed -i '/patch.py/a sed -i "s@git reset --hard origin/master@true@" mkvtoolnix-104.0/packaging/windows/setup_cross_compilation_env.sh' build.sh
           # the source is a tarball, not a git repository: drop the submodule commands
           sed -i '/patch.py/a sed -i "/git submodule/d" mkvtoolnix-104.0/packaging/windows/setup_cross_compilation_env.sh' build.sh
-          # build only the GUI: the later packaging steps fail and are not needed
-          sed -i 's#rake -j2#rake -j2 src/mkvtoolnix-gui/mkvtoolnix-gui.exe#' build.sh
-          grep -n 'rake -j2 src/' build.sh
+          # build only the GUI, using all CPU cores
+          sed -i 's#rake -j2#rake -j$(nproc) src/mkvtoolnix-gui/mkvtoolnix-gui.exe#' build.sh
+          grep -n 'nproc) src/' build.sh
 
       - name: Restore saved libraries
         uses: actions/cache/restore@v4
