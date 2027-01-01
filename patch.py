@@ -1,22 +1,28 @@
-"""Adds two 'Find delay and speed' entries (fit audio, or fit video) to the track right-click menu. Usage: patch.py <mkvtoolnix source folder>"""
+"""Adds two 'Find delay and speed' entries (fit audio, or fit video) and a subtitle sync entry to the track right-click menu. Usage: patch.py <mkvtoolnix source folder>"""
 import pathlib, sys
 f = pathlib.Path(sys.argv[1], "src/mkvtoolnix-gui/merge/input.cpp")
 s = f.read_text(encoding="utf-8")
 old = "  p.tracksMenu->exec(p.ui->tracks->viewport()->mapToGlobal(pos));\n"
 new = r'''  auto selected = selectedTracks();
   Track *audio  = (selected.size() == 1) && selected[0]->isAudio() ? selected[0] : nullptr;
+  Track *subtitle = (selected.size() == 1) && selected[0]->isSubtitles() ? selected[0] : nullptr;
   Track *video  = nullptr;
   for (auto const &track : p.config.m_tracks)
     if (track->m_type == TrackType::Video) { video = track; break; }
 
   auto fitAudioAction = p.tracksMenu->addAction(u"Find delay and speed: fit audio to video"_s);
   auto fitVideoAction = p.tracksMenu->addAction(u"Find delay and speed: fit video to audio"_s);
+  auto subtitleAction = p.tracksMenu->addAction(u"Find delay and speed for this subtitle"_s);
+  subtitleAction->setEnabled(subtitle && video);
   auto usable         = audio && video && (audio->m_file != video->m_file);
   fitAudioAction->setEnabled(usable);
   fitVideoAction->setEnabled(usable);
   auto chosen   = p.tracksMenu->exec(p.ui->tracks->viewport()->mapToGlobal(pos));
   auto fitVideo = chosen == fitVideoAction;
-  auto run      = fitVideo || (chosen == fitAudioAction);
+  auto fitSubtitle = chosen == subtitleAction;
+  auto run      = fitVideo || fitSubtitle || (chosen == fitAudioAction);
+  p.tracksMenu->removeAction(subtitleAction);
+  delete subtitleAction;
   p.tracksMenu->removeAction(fitAudioAction);
   p.tracksMenu->removeAction(fitVideoAction);
   delete fitAudioAction;
@@ -24,20 +30,24 @@ new = r'''  auto selected = selectedTracks();
   if (!run)
     return;
 
-  // FFmpeg numbers audio streams 0, 1, 2 within each file.
+  // From here on "audio" is the track being synced, which may be a subtitle.
+  if (fitSubtitle)
+    audio = subtitle;
+
+  // FFmpeg numbers the streams of each type 0, 1, 2 within each file.
   auto audioIndex = [](Track *wanted) {
     int index = 0;
     for (auto const &track : wanted->m_file->m_tracks) {
       if (track.get() == wanted)
         break;
-      if (track->isAudio())
+      if (track->m_type == wanted->m_type)
         ++index;
     }
     return index;
   };
 
   auto process = new QProcess{this};
-  auto done    = [this, process, audio, video, fitVideo](bool ok) {
+  auto done    = [this, process, audio, video, fitVideo, fitSubtitle](bool ok) {
     auto &d     = *p_func();
     auto output = QString::fromUtf8(process->readAllStandardOutput()).trimmed().split(u' ');
     auto error  = QString::fromUtf8(process->readAllStandardError()).right(800);
@@ -76,6 +86,12 @@ new = r'''  auto selected = selectedTracks();
     QList<Track *> newTracks, videoTracks;
     for (auto const &track : d.config.m_tracks) {
       auto timed = track->isSubtitles() || (track->m_type == TrackType::Chapters);
+      if (fitSubtitle) {
+        // Only the chosen subtitle, plus its neighbours if it comes from a separate file.
+        if ((track == audio) || (track->isSubtitles() && (track->m_file == audio->m_file) && (audio->m_file != video->m_file)))
+          newTracks << track;
+        continue;
+      }
       if (track == audio)
         newTracks << track;
       else if (track->m_file == video->m_file) {
@@ -90,7 +106,10 @@ new = r'''  auto selected = selectedTracks();
     if (fitVideo)
       question += u"Video file stretched by: %1 (%2 track(s) and chapter entries)<br>"_s
                     .arg(videoStretch.isEmpty() ? u"none"_s : videoStretch).arg(videoTracks.size());
-    question += u"Apply the delay to %1 item(s): the new audio, and subtitles and chapters not from the video file?"_s.arg(newTracks.size());
+    if (fitSubtitle)
+      question += u"Apply to %1 subtitle track(s)?"_s.arg(newTracks.size());
+    else
+      question += u"Apply the delay to %1 item(s): the new audio, and subtitles and chapters not from the video file?"_s.arg(newTracks.size());
 
     auto answer = Util::MessageBox::question(this)->title(u"Auto sync"_s).text(question).exec();
     if ((answer != QMessageBox::Yes) || !d.config.m_tracks.contains(audio))
@@ -125,7 +144,7 @@ new = r'''  auto selected = selectedTracks();
 
   process->start(u"py"_s, { App::applicationDirPath() + u"/autosync.py"_s,
                             video->m_file->m_fileName, u"0"_s,
-                            audio->m_file->m_fileName, QString::number(audioIndex(audio)) });
+                            audio->m_file->m_fileName, (fitSubtitle ? u"s"_s : QString{}) + QString::number(audioIndex(audio)) });
 '''
 assert s.count(old) == 1, "This source version differs; patch not applied."
 s = s.replace(old, new).replace("#include <QFileInfo>\n", "#include <QFileInfo>\n#include <QProcess>\n")
