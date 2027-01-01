@@ -1,5 +1,5 @@
 """Print: delay_ms stretch confidence.  Usage: autosync.py video video_audio_index audio audio_index"""
-import subprocess, sys
+import subprocess, sys, threading
 import numpy as np
 
 RATE, HOP, SECONDS = 8000, 80, 1500
@@ -8,7 +8,8 @@ RATIOS = ["", "25025/24000", "24000/25025", "1001/1000", "1000/1001", "25/24", "
 
 def envelope(path, index):
     p = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", f"0:a:{index}", "-t", str(SECONDS),
-                        "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"], capture_output=True)
+                        "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if p.returncode:
         sys.exit(p.stderr.decode("utf-8", "replace"))
     x = np.frombuffer(p.stdout, np.int16).astype(np.float32)
@@ -19,19 +20,76 @@ def envelope(path, index):
     return (e - e.mean()) / (e.std() + 1e-9)
 
 
-ref = envelope(sys.argv[1], sys.argv[2])
-other = envelope(sys.argv[3], sys.argv[4])
-best = None
-for ratio in RATIOS:
-    a, b = map(int, (ratio or "1/1").split("/"))
-    n = int(len(other) * a / b)
-    y = np.interp(np.arange(n) * b / a, np.arange(len(other)), other)
-    y = (y - y.mean()) / (y.std() + 1e-9)
-    size = 1 << (len(ref) + n).bit_length()
-    c = np.fft.irfft(np.fft.rfft(ref, size) * np.conj(np.fft.rfft(y, size)), size)
-    i = int(c.argmax())
-    score = c[i] / min(len(ref), n)
-    if best is None or score > best[0]:
-        lag = i if i < len(ref) else i - size
-        best = (score, lag * 1000 * HOP // RATE, ratio, c[i] / (c.std() + 1e-9))
-print(best[1], best[2] or "-", round(float(best[3]), 1))
+status = "Reading the video's audio"
+
+
+def find():
+    global status
+    ref = envelope(sys.argv[1], sys.argv[2])
+    status = "Reading the new audio"
+    other = envelope(sys.argv[3], sys.argv[4])
+    best = None
+    for step, ratio in enumerate(RATIOS):
+        status = f"Comparing speed {step + 1} of {len(RATIOS)}"
+        a, b = map(int, (ratio or "1/1").split("/"))
+        n = int(len(other) * a / b)
+        y = np.interp(np.arange(n) * b / a, np.arange(len(other)), other)
+        y = (y - y.mean()) / (y.std() + 1e-9)
+        size = 1 << (len(ref) + n).bit_length()
+        c = np.fft.irfft(np.fft.rfft(ref, size) * np.conj(np.fft.rfft(y, size)), size)
+        i = int(c.argmax())
+        score = c[i] / min(len(ref), n)
+        if best is None or score > best[0]:
+            lag = i if i < len(ref) else i - size
+            best = (score, lag * 1000 * HOP // RATE, ratio, c[i] / (c.std() + 1e-9))
+    return f'{best[1]} {best[2] or "-"} {round(float(best[3]), 1)}'
+
+
+def run_with_window():
+    """Run find() while showing a progress window. Closing the window stops the search."""
+    try:
+        import tkinter
+        from tkinter import ttk
+        root = tkinter.Tk()
+    except Exception:
+        return find()
+    done = {}
+
+    def work():
+        try:
+            done["result"] = find()
+        except BaseException as e:
+            done["error"] = e
+
+    def check():
+        label["text"] = status
+        if worker.is_alive():
+            root.after(200, check)
+        else:
+            root.destroy()
+
+    def cancel():
+        import os
+        sys.stderr.write("Cancelled.")
+        sys.stderr.flush()
+        os._exit(1)
+
+    root.title("Auto sync")
+    root.attributes("-topmost", True)
+    root.protocol("WM_DELETE_WINDOW", cancel)
+    label = ttk.Label(root, text=status, width=40)
+    label.pack(padx=20, pady=(15, 5))
+    bar = ttk.Progressbar(root, mode="indeterminate", length=300)
+    bar.pack(padx=20)
+    bar.start(15)
+    ttk.Button(root, text="Cancel", command=cancel).pack(pady=10)
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    root.after(200, check)
+    root.mainloop()
+    if "error" in done:
+        raise done["error"]
+    return done["result"]
+
+
+print(run_with_window())
